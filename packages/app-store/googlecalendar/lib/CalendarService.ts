@@ -294,7 +294,9 @@ class GoogleCalendarService implements Calendar {
         }
       }
 
-      if (event && event.id && event.hangoutLink) {
+      // Native invitations already include conference data. Avoid a second Google update that delays the
+      // booking response and can generate an unnecessary "Updated invitation" email.
+      if (event && event.id && event.hangoutLink && !calEvent.sendCalendarNotifications) {
         await calendar.events.patch({
           // Update the same event but this time we know the hangout link
           calendarId: selectedCalendar,
@@ -459,19 +461,19 @@ class GoogleCalendarService implements Calendar {
     }
   }
 
-  async deleteEvent(uid: string, event: CalendarEvent, externalCalendarId?: string | null): Promise<void> {
+  async deleteEvent(uid: string, event: CalendarEvent, externalCalendarId?: string | null): Promise<boolean> {
     const calendar = await this.authedCalendar();
 
     const selectedCalendar = externalCalendarId || "primary";
 
     try {
-      const event = await calendar.events.delete({
+      await calendar.events.delete({
         calendarId: selectedCalendar,
         eventId: uid,
-        sendNotifications: false,
-        sendUpdates: "none",
+        sendNotifications: event.sendCalendarNotifications === true,
+        sendUpdates: event.sendCalendarNotifications ? "all" : "none",
       });
-      return event?.data;
+      return event.sendCalendarNotifications === true;
     } catch (error) {
       this.log.error(
         "There was an error deleting event from google calendar: ",
@@ -482,9 +484,9 @@ class GoogleCalendarService implements Calendar {
        *  410 is when an event is already deleted on the Google cal before on cal.com
        *  404 is when the event is on a different calendar
        */
-      if (err.code === 410) return;
+      if (err.code === 410) return false;
       console.error("There was an error contacting google calendar service: ", err);
-      if (err.code === 404) return;
+      if (err.code === 404) return false;
       throw err;
     }
   }

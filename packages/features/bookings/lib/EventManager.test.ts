@@ -29,7 +29,7 @@ import { CredentialRepository } from "@calcom/features/credentials/repositories/
 import { symmetricDecrypt } from "@calcom/lib/crypto";
 import type { DestinationCalendar } from "@calcom/prisma/client";
 import type { CredentialForCalendarService } from "@calcom/types/Credential";
-import EventManager from "./EventManager";
+import EventManager, { processLocation } from "./EventManager";
 
 vi.mock("@calcom/prisma", () => ({
   prisma,
@@ -53,6 +53,32 @@ vi.mock("@calcom/app-store/delegationCredential", () => ({
 
 const mockedSymmetricDecrypt = vi.mocked(symmetricDecrypt);
 const mockedCredentialRepository = vi.mocked(CredentialRepository);
+
+describe("processLocation", () => {
+  it("uses a unique conference request id for each booking", () => {
+    const baseEvent = {
+      type: "test-event",
+      title: "Test event",
+      startTime: "2026-07-22T18:00:00.000Z",
+      endTime: "2026-07-22T18:30:00.000Z",
+      location: "integrations:google:meet",
+      organizer: {
+        name: "Organizer",
+        email: "organizer@example.com",
+        timeZone: "UTC",
+        language: { translate: vi.fn(), locale: "en" },
+      },
+      attendees: [],
+    };
+
+    const first = processLocation({ ...baseEvent, uid: "booking-one" });
+    const second = processLocation({ ...baseEvent, uid: "booking-two" });
+
+    expect(first.conferenceData?.createRequest?.requestId).not.toBe(
+      second.conferenceData?.createRequest?.requestId
+    );
+  });
+});
 
 function buildCalDAVCredential(data: {
   id: number;

@@ -1,3 +1,4 @@
+import process from "node:process";
 import { DailyLocationType } from "@calcom/app-store/constants";
 import { FAKE_DAILY_CREDENTIAL } from "@calcom/app-store/dailyvideo/lib/VideoApiAdapter";
 import { eventTypeMetaDataSchemaWithTypedApps } from "@calcom/app-store/zod-utils";
@@ -21,25 +22,24 @@ import {
 } from "@calcom/features/webhooks/lib/scheduleTrigger";
 import sendPayload from "@calcom/features/webhooks/lib/sendOrSchedulePayload";
 import type { EventTypeInfo } from "@calcom/features/webhooks/lib/sendPayload";
+import { getTranslation } from "@calcom/i18n/server";
 import { HttpError } from "@calcom/lib/http-error";
 import { isPrismaObjOrUndefined } from "@calcom/lib/isPrismaObj";
 import { parseRecurringEvent } from "@calcom/lib/isRecurringEvent";
 import logger from "@calcom/lib/logger";
 import { safeStringify } from "@calcom/lib/safeStringify";
-import { getTranslation } from "@calcom/i18n/server";
 import { getTimeFormatStringFromUserTimeFormat } from "@calcom/lib/timeFormat";
 // TODO: Prisma import would be used from DI in a followup PR when we remove `handler` export
 import prisma from "@calcom/prisma";
 import type { WebhookTriggerEvents } from "@calcom/prisma/enums";
 import { BookingStatus } from "@calcom/prisma/enums";
-
-import { isCancellationReasonRequired } from "./cancellationReason";
 import type { EventTypeMetadata } from "@calcom/prisma/zod-utils";
 import { bookingCancelInput } from "@calcom/prisma/zod-utils";
 import type { CalendarEvent } from "@calcom/types/Calendar";
 import type { z } from "zod";
 import { BookingRepository } from "../repositories/BookingRepository";
 import { PrismaBookingAttendeeRepository } from "../repositories/PrismaBookingAttendeeRepository";
+import { isCancellationReasonRequired } from "./cancellationReason";
 import type {
   CancelBookingMeta,
   CancelRegularBookingData,
@@ -79,17 +79,13 @@ type Dependencies = {
 
 async function handler(input: CancelBookingInput, dependencies?: Dependencies) {
   const prismaClient = prisma;
-  const {
-    userRepository,
-    bookingRepository,
-    bookingReferenceRepository,
-    attendeeRepository,
-  } = dependencies || {
-    userRepository: new UserRepository(prismaClient),
-    bookingRepository: new BookingRepository(prismaClient),
-    bookingReferenceRepository: new BookingReferenceRepository({ prismaClient }),
-    attendeeRepository: new PrismaBookingAttendeeRepository(prismaClient),
-  };
+  const { userRepository, bookingRepository, bookingReferenceRepository, attendeeRepository } =
+    dependencies || {
+      userRepository: new UserRepository(prismaClient),
+      bookingRepository: new BookingRepository(prismaClient),
+      bookingReferenceRepository: new BookingReferenceRepository({ prismaClient }),
+      attendeeRepository: new PrismaBookingAttendeeRepository(prismaClient),
+    };
   const body = input.bookingData;
   const {
     id,
@@ -111,7 +107,6 @@ async function handler(input: CancelBookingInput, dependencies?: Dependencies) {
     platformRescheduleUrl,
     arePlatformEmailsEnabled,
   } = input;
-
 
   /**
    * Important: We prevent cancelling an already cancelled booking.
@@ -145,7 +140,12 @@ async function handler(input: CancelBookingInput, dependencies?: Dependencies) {
     isCancellationUserHost
   );
 
-  if (!platformClientId && !cancellationReason?.trim() && isReasonRequired && !skipCancellationReasonValidation) {
+  if (
+    !platformClientId &&
+    !cancellationReason?.trim() &&
+    isReasonRequired &&
+    !skipCancellationReasonValidation
+  ) {
     throw new HttpError({
       statusCode: 400,
       message: "Cancellation reason is required",
@@ -291,6 +291,13 @@ async function handler(input: CancelBookingInput, dependencies?: Dependencies) {
   };
 
   const dataForWebhooks = { evt, webhooks, eventTypeInfo };
+  const eventTypeMetadata = bookingToDelete.eventType?.metadata as EventTypeMetadata | undefined;
+  const shouldSendCalendarNotifications =
+    (!platformClientId || arePlatformEmailsEnabled === true) &&
+    evt.attendees.length > 0 &&
+    !evt.hideOrganizerEmail &&
+    !eventTypeMetadata?.disableStandardEmails?.all?.attendee;
+  evt.sendCalendarNotifications = shouldSendCalendarNotifications;
 
   // If it's just an attendee of a booking then just remove them from that booking
   const result = await cancelAttendeeSeat(
@@ -430,6 +437,7 @@ async function handler(input: CancelBookingInput, dependencies?: Dependencies) {
 
   // Skip calendar event deletion when cancellation comes from a calendar subscription webhook
   // to avoid infinite loops (Google/Office365 → Cal.diy → Google/Office365 → ...)
+  let calendarNotificationsSent = false;
   if (!skipCalendarSyncTaskCancellation) {
     try {
       const bookingToDeleteEventTypeMetadataParsed = eventTypeMetaDataSchemaWithTypedApps.safeParse(
@@ -456,7 +464,12 @@ async function handler(input: CancelBookingInput, dependencies?: Dependencies) {
         bookingToDeleteEventTypeMetadata?.apps
       );
 
-      await eventManager.cancelEvent(evt, bookingToDelete.references, isBookingInRecurringSeries);
+      const cancellationResult = await eventManager.cancelEvent(
+        evt,
+        bookingToDelete.references,
+        isBookingInRecurringSeries
+      );
+      calendarNotificationsSent = cancellationResult.calendarNotificationsSent;
     } catch (error) {
       log.error(`Error deleting integrations`, safeStringify({ error }));
     }
@@ -496,7 +509,11 @@ async function handler(input: CancelBookingInput, dependencies?: Dependencies) {
       await sendCancelledEmailsAndSMS(
         evt,
         { eventName: bookingToDelete?.eventType?.eventName },
-        bookingToDelete?.eventType?.metadata as EventTypeMetadata
+        eventTypeMetadata,
+        {
+          skipHostEmail: calendarNotificationsSent,
+          skipAttendeeEmail: calendarNotificationsSent,
+        }
       );
   } catch (error) {
     log.error("Error deleting event", error);

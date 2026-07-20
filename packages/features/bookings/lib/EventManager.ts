@@ -1,14 +1,11 @@
-import { cloneDeep, merge } from "lodash";
-import { v5 as uuidv5 } from "uuid";
-import type { z } from "zod";
-
+import process from "node:process";
 import { getCalendar } from "@calcom/app-store/_utils/getCalendar";
 import { FAKE_DAILY_CREDENTIAL } from "@calcom/app-store/dailyvideo/lib/VideoApiAdapter";
 import { appKeysSchema as calVideoKeysSchema } from "@calcom/app-store/dailyvideo/zod";
 import { getLocationFromApp, MeetLocationType, MSTeamsLocationType } from "@calcom/app-store/locations";
 import getApps from "@calcom/app-store/utils";
-import { createEvent, updateEvent, deleteEvent } from "@calcom/features/calendars/lib/CalendarManager";
-import { createMeeting, updateMeeting, deleteMeeting } from "@calcom/features/conferencing/lib/videoClient";
+import { createEvent, deleteEvent, updateEvent } from "@calcom/features/calendars/lib/CalendarManager";
+import { createMeeting, deleteMeeting, updateMeeting } from "@calcom/features/conferencing/lib/videoClient";
 import { CredentialRepository } from "@calcom/features/credentials/repositories/CredentialRepository";
 import CrmManager from "@calcom/features/crmManager/crmManager";
 import CRMScheduler from "@calcom/features/crmManager/crmScheduler";
@@ -18,14 +15,14 @@ import { symmetricDecrypt } from "@calcom/lib/crypto";
 import { isDelegationCredential } from "@calcom/lib/delegationCredential";
 import logger from "@calcom/lib/logger";
 import {
+  getPiiFreeCalendarEvent,
+  getPiiFreeCredential,
   getPiiFreeDestinationCalendar,
   getPiiFreeUser,
-  getPiiFreeCredential,
-  getPiiFreeCalendarEvent,
 } from "@calcom/lib/piiFreeData";
 import { safeStringify } from "@calcom/lib/safeStringify";
 import { prisma } from "@calcom/prisma";
-import type { DestinationCalendar, BookingReference } from "@calcom/prisma/client";
+import type { BookingReference, DestinationCalendar } from "@calcom/prisma/client";
 import { createdEventSchema } from "@calcom/prisma/zod-utils";
 import type { AdditionalInformation, CalendarEvent, NewCalendarEventType } from "@calcom/types/Calendar";
 import type { CredentialForCalendarService } from "@calcom/types/Credential";
@@ -36,6 +33,9 @@ import type {
   PartialBooking,
   PartialReference,
 } from "@calcom/types/EventManager";
+import { cloneDeep, merge } from "lodash";
+import { v5 as uuidv5 } from "uuid";
+import type { z } from "zod";
 
 const log = logger.getSubLogger({ prefix: ["EventManager"] });
 const CALENDSO_ENCRYPTION_KEY = process.env.CALENDSO_ENCRYPTION_KEY || "";
@@ -60,10 +60,10 @@ const delegatedCredentialLast = <T extends { delegatedToId?: string | null }>(a:
   return (a.delegatedToId ? 1 : 0) - (b.delegatedToId ? 1 : 0);
 };
 
-export const getLocationRequestFromIntegration = (location: string) => {
+export const getLocationRequestFromIntegration = (location: string, requestIdSeed: string) => {
   const eventLocationType = getLocationFromApp(location);
   if (eventLocationType) {
-    const requestId = uuidv5(location, uuidv5.URL);
+    const requestId = uuidv5(`${location}:${requestIdSeed}`, uuidv5.URL);
 
     return {
       conferenceData: {
@@ -100,7 +100,8 @@ export const processLocation = (event: CalendarEvent): CalendarEvent => {
 
   // TODO: Rely on linkType:"dynamic" here. static links don't send their type. They send their URL directly.
   if (event.location?.includes("integration")) {
-    const maybeLocationRequestObject = getLocationRequestFromIntegration(event.location);
+    const requestIdSeed = event.uid || `${event.organizer.email}:${event.startTime}`;
+    const maybeLocationRequestObject = getLocationRequestFromIntegration(event.location, requestIdSeed);
 
     event = merge(event, maybeLocationRequestObject);
   }
@@ -525,7 +526,7 @@ export default class EventManager {
     );
 
     if (calendarCredential) {
-      await deleteEvent({
+      return deleteEvent({
         credential: calendarCredential,
         bookingRefUid,
         event,
@@ -782,7 +783,7 @@ export default class EventManager {
     >[],
     isBookingInRecurringSeries?: boolean
   ) {
-    await this.deleteEventsAndMeetings({
+    return this.deleteEventsAndMeetings({
       event,
       bookingReferences,
       isBookingInRecurringSeries,
@@ -801,19 +802,24 @@ export default class EventManager {
     const log = logger.getSubLogger({ prefix: [`[deleteEventsAndMeetings]: ${event?.uid}`] });
     const calendarReferences = [],
       videoReferences = [],
-      crmReferences = [],
-      allPromises = [];
+      crmReferences = [];
+    const allPromises: Promise<unknown>[] = [];
+    const calendarNotificationPromiseIndexes = new Set<number>();
 
     for (const reference of bookingReferences) {
       if (reference.type.includes("_calendar") && !reference.type.includes("other_calendar")) {
         calendarReferences.push(reference);
-        allPromises.push(
-          this.deleteCalendarEventForBookingReference({
-            reference,
-            event,
-            isBookingInRecurringSeries,
-          })
-        );
+        const promiseIndex =
+          allPromises.push(
+            this.deleteCalendarEventForBookingReference({
+              reference,
+              event,
+              isBookingInRecurringSeries,
+            })
+          ) - 1;
+        if (reference.type === "google_calendar" && event.sendCalendarNotifications) {
+          calendarNotificationPromiseIndexes.add(promiseIndex);
+        }
       }
 
       if (reference.type.includes("_video")) {
@@ -835,7 +841,8 @@ export default class EventManager {
 
     // Using allSettled to ensure that if one of the promises rejects, the others will still be executed.
     // Because we are just cleaning up the events and meetings, we don't want to throw an error if one of them fails.
-    (await Promise.allSettled(allPromises)).some((result) => {
+    const results = await Promise.allSettled(allPromises);
+    results.some((result) => {
       if (result.status === "rejected") {
         // Make it a soft error because in case a PENDING booking is rescheduled there would be no calendar events or video meetings.
         log.warn(
@@ -848,6 +855,15 @@ export default class EventManager {
     if (!allPromises.length) {
       log.warn("No calendar or video references found for booking - Couldn't delete events or meetings");
     }
+
+    return {
+      calendarNotificationsSent: results.some(
+        (result, index) =>
+          result.status === "fulfilled" &&
+          result.value === true &&
+          calendarNotificationPromiseIndexes.has(index)
+      ),
+    };
   }
 
   public async updateCalendarAttendees(event: CalendarEvent, booking: PartialBooking) {
@@ -1102,8 +1118,7 @@ export default class EventManager {
     booking: PartialBooking,
     newBookingId?: number
   ): Promise<Array<EventResult<NewCalendarEventType>>> {
-    let calendarReference: PartialReference[] | undefined = undefined,
-      credential;
+    let calendarReference: PartialReference[] | undefined, credential;
     log.silly("updateAllCalendarEvents", JSON.stringify({ event, booking, newBookingId }));
     try {
       // If a newBookingId is given, update that calendar event

@@ -373,7 +373,7 @@ describe("Date Optimization Benchmarks", () => {
 });
 
 describe("createEvent", () => {
-  test("should notify attendees when calendar notifications are enabled", async () => {
+  test("should notify attendees without issuing a second Meet update", async () => {
     const calendarService = BuildCalendarService(mockCredential);
     setFullMockOAuthManagerRequest();
     const t = await getTranslation("en", "common");
@@ -383,9 +383,12 @@ describe("createEvent", () => {
         id: "event-with-notifications",
         start: { dateTime: "2024-06-15T10:00:00Z", timeZone: "UTC" },
         end: { dateTime: "2024-06-15T11:00:00Z", timeZone: "UTC" },
+        hangoutLink: "https://meet.google.com/native-invitation",
       },
     });
+    const eventsPatchMock = vi.fn();
     calendarMock.calendar_v3.Calendar().events.insert = eventsInsertMock;
+    calendarMock.calendar_v3.Calendar().events.patch = eventsPatchMock;
 
     const calEvent: CalendarServiceEvent = {
       type: "test-event-type",
@@ -409,6 +412,7 @@ describe("createEvent", () => {
         },
       ],
       calendarDescription: "Test meeting description",
+      location: MeetLocationType,
       sendCalendarNotifications: true,
     };
 
@@ -419,6 +423,7 @@ describe("createEvent", () => {
         sendUpdates: "all",
       })
     );
+    expect(eventsPatchMock).not.toHaveBeenCalled();
   });
 
   test("should create event with correct input/output format and handle all expected properties", async () => {
@@ -917,6 +922,102 @@ describe("createEvent", () => {
     expect(patchCall.requestBody.description).toBeDefined();
 
     log.info("createEvent with hangoutLink patch test passed");
+  });
+});
+
+describe("deleteEvent", () => {
+  test("should notify attendees when calendar notifications are enabled", async () => {
+    const calendarService = BuildCalendarService(mockCredential);
+    setFullMockOAuthManagerRequest();
+    const t = await getTranslation("en", "common");
+    const eventsDeleteMock = vi.fn().mockResolvedValue({ data: {} });
+    calendarMock.calendar_v3.Calendar().events.delete = eventsDeleteMock;
+
+    await calendarService.deleteEvent("google-event-id", {
+      type: "test-event-type",
+      title: "Test Meeting",
+      startTime: "2024-06-15T10:00:00Z",
+      endTime: "2024-06-15T11:00:00Z",
+      organizer: {
+        id: 1,
+        name: "Test Organizer",
+        email: "organizer@example.com",
+        timeZone: "UTC",
+        language: { translate: t, locale: "en" },
+      },
+      attendees: [
+        {
+          id: 2,
+          name: "Test Attendee",
+          email: "attendee@example.com",
+          timeZone: "UTC",
+          language: { translate: t, locale: "en" },
+        },
+      ],
+      sendCalendarNotifications: true,
+    });
+
+    expect(eventsDeleteMock).toHaveBeenCalledWith({
+      calendarId: "primary",
+      eventId: "google-event-id",
+      sendNotifications: true,
+      sendUpdates: "all",
+    });
+  });
+
+  test("should keep calendar deletion silent by default", async () => {
+    const calendarService = BuildCalendarService(mockCredential);
+    setFullMockOAuthManagerRequest();
+    const t = await getTranslation("en", "common");
+    const eventsDeleteMock = vi.fn().mockResolvedValue({ data: {} });
+    calendarMock.calendar_v3.Calendar().events.delete = eventsDeleteMock;
+
+    await calendarService.deleteEvent("google-event-id", {
+      type: "test-event-type",
+      title: "Test Meeting",
+      startTime: "2024-06-15T10:00:00Z",
+      endTime: "2024-06-15T11:00:00Z",
+      organizer: {
+        id: 1,
+        name: "Test Organizer",
+        email: "organizer@example.com",
+        timeZone: "UTC",
+        language: { translate: t, locale: "en" },
+      },
+      attendees: [],
+    });
+
+    expect(eventsDeleteMock).toHaveBeenCalledWith({
+      calendarId: "primary",
+      eventId: "google-event-id",
+      sendNotifications: false,
+      sendUpdates: "none",
+    });
+  });
+
+  test("should report that no native notification was sent when the event is already gone", async () => {
+    const calendarService = BuildCalendarService(mockCredential);
+    setFullMockOAuthManagerRequest();
+    const t = await getTranslation("en", "common");
+    calendarMock.calendar_v3.Calendar().events.delete = vi.fn().mockRejectedValue({ code: 404 });
+
+    const notificationSent = await calendarService.deleteEvent("missing-google-event", {
+      type: "test-event-type",
+      title: "Test Meeting",
+      startTime: "2024-06-15T10:00:00Z",
+      endTime: "2024-06-15T11:00:00Z",
+      organizer: {
+        id: 1,
+        name: "Test Organizer",
+        email: "organizer@example.com",
+        timeZone: "UTC",
+        language: { translate: t, locale: "en" },
+      },
+      attendees: [],
+      sendCalendarNotifications: true,
+    });
+
+    expect(notificationSent).toBe(false);
   });
 });
 
