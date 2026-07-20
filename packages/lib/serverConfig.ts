@@ -1,11 +1,15 @@
+import { isENVDev } from "@calcom/lib/env";
 import type SendmailTransport from "nodemailer/lib/sendmail-transport";
 import type SMTPConnection from "nodemailer/lib/smtp-connection";
-
-import { isENVDev } from "@calcom/lib/env";
-
 import { getAdditionalEmailHeaders } from "./getAdditionalEmailHeaders";
 
-function detectTransport(): SendmailTransport.Options | SMTPConnection.Options | string {
+const smtpTransportTimeouts = {
+  connectionTimeout: 5_000,
+  greetingTimeout: 5_000,
+  socketTimeout: 10_000,
+} satisfies Pick<SMTPConnection.Options, "connectionTimeout" | "greetingTimeout" | "socketTimeout">;
+
+export function detectTransport(): SendmailTransport.Options | SMTPConnection.Options | string {
   if (process.env.RESEND_API_KEY) {
     const transport = {
       host: "smtp.resend.com",
@@ -15,6 +19,7 @@ function detectTransport(): SendmailTransport.Options | SMTPConnection.Options |
         user: "resend",
         pass: process.env.RESEND_API_KEY,
       },
+      ...smtpTransportTimeouts,
     };
 
     return transport;
@@ -42,6 +47,7 @@ function detectTransport(): SendmailTransport.Options | SMTPConnection.Options |
       tls: {
         rejectUnauthorized: !isENVDev,
       },
+      ...smtpTransportTimeouts,
     };
 
     return transport;

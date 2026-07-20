@@ -2049,6 +2049,7 @@ async function handler(
     // Create a booking
   } else if (isConfirmedByDefault) {
     const shouldSkipCalendarEvents = !areCalendarEventsEnabled || skipCalendarSyncTaskCreation;
+    evt.sendCalendarNotifications = !noEmail;
     const createManager = await eventManager.create(evt, { skipCalendarEvent: shouldSkipCalendarEvents });
     if (evt.location) {
       booking.location = evt.location;
@@ -2150,6 +2151,18 @@ async function handler(
       }
       if (!noEmail) {
         if (!isDryRun && !(eventType.seatsPerTimeSlot && rescheduleUid)) {
+          const calendarNotificationsSent = results.some(
+            (result) =>
+              result.type === "google_calendar" &&
+              result.success &&
+              typeof result.createdEvent === "object" &&
+              "id" in result.createdEvent &&
+              typeof result.createdEvent.id === "string" &&
+              result.createdEvent.id.length > 0 &&
+              result.originalEvent.sendCalendarNotifications === true &&
+              !result.originalEvent.existingRecurringEvent &&
+              result.originalEvent.attendees.length > 0
+          );
           await emailsAndSmsHandler.send({
             action: BookingActionMap.confirmed,
             data: {
@@ -2162,6 +2175,7 @@ async function handler(
               additionalInformation,
               additionalNotes,
               customInputs,
+              calendarNotificationsSent,
             },
           });
           bookingEmailsAndSmsTaskerAction = BookingActionMap.confirmed;

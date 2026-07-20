@@ -18,7 +18,9 @@ import "vitest-fetch-mock";
 
 import process from "node:process";
 import { MeetLocationType } from "@calcom/app-store/constants";
+import { getTranslation } from "@calcom/i18n/server";
 import logger from "@calcom/lib/logger";
+import type { CalendarServiceEvent } from "@calcom/types/Calendar";
 import type { CredentialForCalendarServiceWithEmail } from "@calcom/types/Credential";
 import BuildCalendarService, { createGoogleCalendarServiceWithGoogleType } from "../CalendarService";
 import { createCredentialForCalendarService, createMockJWTInstance } from "./utils";
@@ -371,6 +373,54 @@ describe("Date Optimization Benchmarks", () => {
 });
 
 describe("createEvent", () => {
+  test("should notify attendees when calendar notifications are enabled", async () => {
+    const calendarService = BuildCalendarService(mockCredential);
+    setFullMockOAuthManagerRequest();
+    const t = await getTranslation("en", "common");
+
+    const eventsInsertMock = vi.fn().mockResolvedValue({
+      data: {
+        id: "event-with-notifications",
+        start: { dateTime: "2024-06-15T10:00:00Z", timeZone: "UTC" },
+        end: { dateTime: "2024-06-15T11:00:00Z", timeZone: "UTC" },
+      },
+    });
+    calendarMock.calendar_v3.Calendar().events.insert = eventsInsertMock;
+
+    const calEvent: CalendarServiceEvent = {
+      type: "test-event-type",
+      title: "Test Meeting",
+      startTime: "2024-06-15T10:00:00Z",
+      endTime: "2024-06-15T11:00:00Z",
+      organizer: {
+        id: 1,
+        name: "Test Organizer",
+        email: "organizer@example.com",
+        timeZone: "UTC",
+        language: { translate: t, locale: "en" },
+      },
+      attendees: [
+        {
+          id: 2,
+          name: "Test Attendee",
+          email: "attendee@example.com",
+          timeZone: "UTC",
+          language: { translate: t, locale: "en" },
+        },
+      ],
+      calendarDescription: "Test meeting description",
+      sendCalendarNotifications: true,
+    };
+
+    await calendarService.createEvent(calEvent, mockCredential.id);
+
+    expect(eventsInsertMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sendUpdates: "all",
+      })
+    );
+  });
+
   test("should create event with correct input/output format and handle all expected properties", async () => {
     const calendarService = BuildCalendarService(mockCredential);
     setFullMockOAuthManagerRequest();

@@ -49,6 +49,7 @@ type ConfirmedEmailAndSmsPayload = EmailAndSmsPayload & {
   additionalInformation: AdditionalInformation;
   additionalNotes: string | null | undefined;
   customInputs: Prisma.JsonObject | null | undefined;
+  calendarNotificationsSent?: boolean;
 };
 
 type RequestedEmailAndSmsPayload = EmailAndSmsPayload & {
@@ -264,11 +265,13 @@ export class BookingEmailSmsHandler {
       additionalInformation,
       additionalNotes,
       customInputs,
+      calendarNotificationsSent,
     } = data;
 
-    const isHostConfirmationEmailsDisabled = metadata?.disableStandardEmails?.confirmation?.host || false;
+    const isHostConfirmationEmailsDisabled =
+      calendarNotificationsSent || metadata?.disableStandardEmails?.confirmation?.host || false;
     const isAttendeeConfirmationEmailDisabled =
-      metadata?.disableStandardEmails?.confirmation?.attendee || false;
+      calendarNotificationsSent || metadata?.disableStandardEmails?.confirmation?.attendee || false;
 
     const { sendScheduledEmailsAndSMS } = await import("@calcom/emails/email-manager");
 

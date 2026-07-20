@@ -220,6 +220,8 @@ export interface CalendarEvent {
   platformCancelUrl?: string | null;
   platformBookingUrl?: string | null;
   hideBranding?: boolean;
+  /** Let the calendar provider notify attendees when the event is created. */
+  sendCalendarNotifications?: boolean;
   oneTimePassword?: string | null;
   delegationCredentialId?: string | null;
   customReplyToEmail?: string | null;
